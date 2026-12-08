@@ -75,7 +75,10 @@ Folders `library/`, `thumbs/`, `faces/` and the file `app.db` are created on fir
    beats the second-best person by **0.10**. Otherwise it stays Unnamed - the app would
    rather say "I don't know" than put the wrong name on someone. Naming one face
    immediately labels all other unnamed faces that match it.
-4. **Tagging** - SqueezeNet (ONNX) classifies the photo and the top labels become tags.
+4. **Tagging** - SqueezeNet (ONNX) classifies the photo, and its top labels are matched against a
+   short list of words we are willing to show (dog, cat, car, bird, flower, mountain, beach,
+   building, food). A photo gets at most three of them, and when nothing matches it falls back to
+   the photo's dominant colour, so no photo is left without a tag.
 5. **Color** - k-means on a 64x64 copy finds the dominant color, mapped to a family.
 
 ## Notes and limits (honest ones)
