@@ -76,8 +76,9 @@ class App:
         self.selected_face = None   # face id in the unknown view
         self.photo_rows = []        # rows currently shown
         self._images = []           # keep PhotoImage references alive
+        self._thumb_cache = {}      # photo id -> thumbnail, kept between refreshes
         self._thumb_widgets = {}    # widget -> photo id (for drag & drop)
-        self.drag = {"tag": None, "win": None}
+        self.drag = {"tag": None, "win": None, "pressed": None, "moved": False, "prev": None}
         self.importing = False
         self.face_name_var = tk.StringVar()
         self._recolor_if_needed()
@@ -290,6 +291,10 @@ class App:
             self.tree.insert(parent, "end", iid=iid, text=label)
 
     def _on_album_select(self, _event=None):
+        if self.drag.get("pressed"):
+            # the press may be the start of a tag drag: filtering now would take
+            # the photo being dragged onto off the screen, so wait for the release
+            return
         self.selected_photos.clear()
         sel = self.tree.selection()
         if not sel:
@@ -442,10 +447,14 @@ class App:
                             highlightbackground=(ACCENT if row["id"] in self.selected_photos else PANEL))
             card.grid(row=i // cols, column=i % cols, padx=6, pady=6)
             thumb_path = os.path.join(self.thumbs_dir, "th_%d.jpg" % row["id"])
-            try:
-                photo = ImageTk.PhotoImage(Image.open(thumb_path))
-            except OSError:
-                photo = None
+            photo = self._thumb_cache.get(row["id"])
+            if photo is None:
+                try:
+                    photo = ImageTk.PhotoImage(Image.open(thumb_path))
+                except OSError:
+                    photo = None
+                else:
+                    self._thumb_cache[row["id"]] = photo      # a refresh reuses it
             lbl = tk.Label(card, image=photo, bg=PANEL, bd=0)
             if photo is not None:
                 lbl.image = photo
@@ -894,7 +903,7 @@ class App:
         # --- EXIF: capture date and GPS place ---
         taken_at, place, date_source = self._exif_date_place(img, path)
 
-        # --- store the image + a square thumbnail (aspect kept, center crop) ---
+        # --- store the image + a square thumbnail (center crop to THUMB x THUMB) ---
         filename, n = base, 1
         while os.path.exists(os.path.join(self.library_dir, filename)):
             stem, ext = os.path.splitext(base)
@@ -978,9 +987,14 @@ class App:
 
     def _drag_start(self, event):
         iid = self.tree.identify_row(event.y)
+        sel = self.tree.selection()
+        self.drag["prev"] = sel[0] if sel else None      # album to go back to after a drag
+        self.drag["pressed"] = iid or None
+        self.drag["moved"] = False
         self.drag["tag"] = iid.split(":", 1)[1] if iid.startswith("tag:") else None
 
     def _drag_motion(self, event):
+        self.drag["moved"] = True
         if not self.drag["tag"]:
             return
         if self.drag["win"] is None:
@@ -994,19 +1008,28 @@ class App:
 
     def _drag_release(self, event):
         tag, win = self.drag["tag"], self.drag["win"]
+        pressed, moved = self.drag.get("pressed"), self.drag.get("moved")
+        prev = self.drag.get("prev")
         if win is not None:
             win.destroy()
-        self.drag = {"tag": None, "win": None}
-        if not tag:
+        self.drag = {"tag": None, "win": None, "pressed": None, "moved": False, "prev": None}
+        if tag:
+            widget = self.root.winfo_containing(event.x_root, event.y_root)
+            while widget is not None:
+                photo_id = self._thumb_widgets.get(widget)
+                if photo_id:
+                    row = next((r for r in self.photo_rows if r["id"] == photo_id), None)
+                    ids = self._targets(row) if row is not None else [photo_id]
+                    for pid in ids:
+                        self.db.add_tag(pid, tag)
+                    self.refresh_all()
+                    if prev:
+                        self.tree.selection_set(prev)    # the drag does not change the album
+                    return
+                widget = widget.master
             return
-        widget = self.root.winfo_containing(event.x_root, event.y_root)
-        while widget is not None:
-            photo_id = self._thumb_widgets.get(widget)
-            if photo_id:
-                self.db.add_tag(photo_id, tag)
-                self.refresh_all()
-                return
-            widget = widget.master
+        if pressed and not moved:
+            self._on_album_select()      # a plain click on an album still filters the gallery
 
     # ================= slideshow =================
 
@@ -1220,7 +1243,9 @@ class SlideshowWindow(tk.Toplevel):
         ttk.Button(bar, text="Next", width=6,
                    command=lambda: self.step(1)).pack(side="left", padx=3)
         tk.Label(bar, text="  every", bg=PANEL, fg=FG).pack(side="left")
-        self.interval = tk.IntVar(value=3)
+        self.interval_s = 3                     # last good interval, in seconds
+        self.interval = tk.StringVar(value="3")
+        self.interval.trace_add("write", self._interval_changed)
         ttk.Spinbox(bar, from_=1, to=15, width=4, textvariable=self.interval,
                     command=self.reschedule).pack(side="left", padx=4)
         tk.Label(bar, text="s   transition", bg=PANEL, fg=FG).pack(side="left")
@@ -1250,14 +1275,19 @@ class SlideshowWindow(tk.Toplevel):
         frame.paste(img, ((size[0] - img.width) // 2, (size[1] - img.height) // 2))
         return frame
 
-    def show(self, animate=True):
+    def show(self, animate=True, skipped=0):
         cw = max(self.canvas.winfo_width(), 100)
         ch = max(self.canvas.winfo_height(), 100)
         row = self.rows[self.index]
         try:
             new = self._framed(row, (cw, ch))
         except OSError:
+            if skipped >= len(self.rows) - 1:      # nothing in the list can be opened
+                self.playing = False
+                self.play_btn.configure(text="Play")
+                return
             self.index = (self.index + 1) % len(self.rows)
+            self.show(animate=False, skipped=skipped + 1)     # skip it and keep going
             return
         self.caption.configure(text=row["orig_name"] or row["filename"])
         self.counter.configure(text="%d / %d" % (self.index + 1, len(self.rows)))
@@ -1324,12 +1354,24 @@ class SlideshowWindow(tk.Toplevel):
                 pass
             self.anim = None
 
+    def _interval_changed(self, *_args):
+        """Typed interval: take it straight away, and ignore anything that is not
+        a number from 1 to 15, so a blank or half-typed box never reaches
+        reschedule() and the slideshow keeps the last good value."""
+        try:
+            value = int(self.interval.get())
+        except ValueError:
+            return
+        if 1 <= value <= 15:
+            self.interval_s = value
+            self.reschedule()
+
     def reschedule(self):
         if self.after_id is not None:
             self.after_cancel(self.after_id)
             self.after_id = None
         if self.playing:
-            self.after_id = self.after(max(1, self.interval.get()) * 1000,
+            self.after_id = self.after(max(1, self.interval_s) * 1000,
                                        lambda: self.step(1, from_timer=True))
 
     def step(self, delta, from_timer=False):
