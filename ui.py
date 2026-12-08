@@ -36,12 +36,24 @@ OK = "#facc15"
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tif", ".tiff"}
 
+# Ratios a camera or a screen really uses, so a label can snap to one of them.
+COMMON_RATIOS = [(16, 9), (3, 2), (4, 3), (5, 4), (1, 1), (4, 5),
+                 (3, 4), (2, 3), (9, 16), (5, 2), (2, 5)]
+
 
 def aspect_string(w, h):
     """'4:3' style label for a resolution."""
     if not w or not h:
         return "?"
-    g = math.gcd(int(w), int(h))
+    ratio = w / h
+    best, best_diff = None, None
+    for rw, rh in COMMON_RATIOS:
+        diff = abs(ratio - rw / rh) / (rw / rh)
+        if best_diff is None or diff < best_diff:
+            best, best_diff = (rw, rh), diff
+    if best_diff <= 0.10:              # close enough to a ratio people know
+        return "%d:%d" % best
+    g = math.gcd(int(w), int(h))       # odd shape: keep the exact ratio
     return f"{w // g}:{h // g}"
 
 
@@ -829,6 +841,7 @@ class App:
 
     def start_import(self, paths):
         if self.importing:
+            messagebox.showinfo("Import", "An import is already running.")
             return
         self.importing = True
         self.progress.configure(maximum=len(paths), value=0)
@@ -860,6 +873,15 @@ class App:
             raise ValueError("unreadable or corrupt image")
         if img.width < 8 or img.height < 8:
             raise ValueError("image too small")
+
+        # --- the same photo again: same original name and same size ---
+        base = os.path.basename(path)
+        size = os.path.getsize(path)
+        dup = self.db.conn.execute(
+            "SELECT id FROM photos WHERE orig_name=? AND size=?", (base, size)).fetchone()
+        if dup:
+            raise ValueError("already in the library")
+
         rgb = img.convert("RGB")
         bgr = cv2.cvtColor(np.array(rgb), cv2.COLOR_RGB2BGR)
 
@@ -871,17 +893,20 @@ class App:
         taken_at, place, date_source = self._exif_date_place(img, path)
 
         # --- store the image + a square thumbnail (aspect kept, center crop) ---
-        base = os.path.basename(path)
         filename, n = base, 1
         while os.path.exists(os.path.join(self.library_dir, filename)):
             stem, ext = os.path.splitext(base)
             filename = "%s_%d%s" % (stem, n, ext)
             n += 1
-        rgb.save(os.path.join(self.library_dir, filename), quality=92)
+        exif = img.info.get("exif")        # date and GPS travel with the stored copy
+        if exif:
+            rgb.save(os.path.join(self.library_dir, filename), quality=92, exif=exif)
+        else:
+            rgb.save(os.path.join(self.library_dir, filename), quality=92)
 
         photo_id = self.db.add_photo(
             filename=filename, orig_name=base, width=img.width, height=img.height,
-            aspect=aspect_string(img.width, img.height), size=os.path.getsize(path),
+            aspect=aspect_string(img.width, img.height), size=size,
             taken_at=taken_at, place=place, color=color, date_source=date_source)
         thumb = ImageOps.fit(rgb, (THUMB, THUMB), Image.LANCZOS)
         thumb.save(os.path.join(self.thumbs_dir, "th_%d.jpg" % photo_id), quality=88)
