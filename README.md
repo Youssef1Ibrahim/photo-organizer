@@ -31,7 +31,7 @@ No internet is needed at run time: the AI models are inside the `models/` folder
 | Organize by **people** | Every face is detected and grouped; name a person once and the same face in other photos is labelled automatically |
 | Organize by **places** | GPS from EXIF is read and photos are grouped into place albums (e.g. "Near 30.04, 31.23"); photos without GPS go to "Unknown place" |
 | Organize by **events** | Capture date from EXIF (or the file date) groups photos taken within 3 days of each other into one event named by its dates ("12-14 Aug 2016"); photos with no camera date go to "Undated photos" |
-| Organize by **colors** | The dominant color of each photo is computed with k-means and mapped to a color family (red, blue, green, ...) |
+| Organize by **colors** | Every pixel of a 96x96 copy votes for one of 12 color families from its hue, saturation and brightness; the family with the most votes becomes the photo's color (red, blue, green, ...) |
 | Organize by **tags** | SqueezeNet classifies each photo (ImageNet, 1000 classes) and adds tags; you can add/remove tags by hand |
 | **AI**: face recognition + image classification | YuNet face detector + SFace face embeddings (OpenCV), aligned with the face landmarks before matching + SqueezeNet classifier (ONNX via OpenCV DNN) |
 | **GUI**: gallery with filters and albums | Sidebar albums (People / Unknown faces / Tags / Colors / Events / Places) + thumbnail gallery + search box |
@@ -79,7 +79,9 @@ Folders `library/`, `thumbs/`, `faces/` and the file `app.db` are created on fir
    short list of words we are willing to show (dog, cat, car, bird, flower, mountain, beach,
    building, food). A photo gets at most three of them, and when nothing matches it falls back to
    the photo's dominant colour, so no photo is left without a tag.
-5. **Color** - k-means on a 64x64 copy finds the dominant color, mapped to a family.
+5. **Color** - a 96x96 copy is split into pixels and each pixel votes for one of 12 color
+   families (red, blue, green, ...) from its hue, saturation and brightness. The family with
+   the most votes wins. Skin tones are ignored, so a close-up does not turn the photo pink.
 
 ## Notes and limits (honest ones)
 
