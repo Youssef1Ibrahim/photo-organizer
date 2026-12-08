@@ -27,6 +27,7 @@ MIN_SHARPNESS = 60.0       # Laplacian variance of a 96x96 face crop: lower is a
 CLOSEUP_MIN_SIDE = 200     # smallest copy scanned for a face that fills the frame
 FACE_PAD = 0.45            # padding around a face crop (45% of the face size)
 FACE_SIZE = 112            # aligned face size expected by SFace
+TAG_MIN = 0.05             # a label under this probability is never turned into a tag
 
 _COLOR_FAMILIES = [        # (name, reference RGB)
     ("red", (200, 40, 40)), ("orange", (230, 130, 30)),
@@ -36,6 +37,30 @@ _COLOR_FAMILIES = [        # (name, reference RGB)
     ("brown", (130, 90, 55)), ("white", (235, 235, 235)),
     ("gray", (128, 128, 128)), ("black", (25, 25, 25)),
 ]
+
+
+# Words we are willing to put on a photo, and the ImageNet labels that count as
+# them: a label counts when one of its fragments appears in the label text.
+TAG_WORDS = {
+    "dog": ("retriever", "terrier", "labrador", "mastiff", "bulldog", "poodle",
+            "beagle", "chihuahua", "husky", "shepherd", "corgi", "dachshund",
+            "pug", "collie", "spaniel", "greyhound", "dane", "pyrenees",
+            "boxer", "saint bernard", "eskimo dog", "hairless"),
+    "cat": ("tabby", "egyptian cat", "tiger cat", "persian cat", "siamese", "lynx"),
+    "car": ("sports car", "convertible", "minivan", "beach wagon", "pickup",
+            "limousine", "taxi", "jeep", "racer", "grille", "car wheel"),
+    "bird": ("bird", "eagle", "owl", "parrot", "duck", "goose", "hen", "rooster",
+             "penguin", "flamingo"),
+    "flower": ("daisy", "sunflower", "rose", "orchid", "poppy", "lotus"),
+    "mountain": ("alp", "valley", "cliff", "volcano", "promontory", "mountain tent"),
+    "beach": ("seashore", "sandbar", "breakwater", "pier", "lakeside", "coral reef"),
+    "building": ("palace", "church", "castle", "monastery", "library", "barn",
+                 "boathouse", "tower", "lighthouse"),
+    "food": ("pizza", "banana", "broccoli", "cheeseburger", "hot dog", "guacamole",
+             "espresso", "dough"),
+}
+
+ANIMAL_WORDS = ("dog", "cat", "bird")   # not trusted on a photo of a person
 
 
 def _overlap(a, b):
@@ -191,8 +216,19 @@ class AI:
 
     # ---------------- image tagging ----------------
 
-    def classify(self, bgr, topk=3):
-        """Top-k ImageNet labels for the photo (probability above 0.10)."""
+    def classify(self, bgr, topk=5):
+        """Plain words for what is in the photo: at most 3, no repeats.
+
+        SqueezeNet only knows 1000 ImageNet labels and most of them are useless
+        as a tag ("brown bear", "stage", "carousel"), so the top labels are
+        translated through TAG_WORDS into words a person would use. When no
+        label matches, the photo gets its dominant colour instead, so no photo
+        is left without a tag.
+
+        SqueezeNet also calls people "boxer" or "mastiff", so on a photo with a
+        big face in it - a portrait - animal words are thrown away and the photo
+        falls back to its colour.
+        """
         rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         x = cv2.resize(rgb, (224, 224)).astype(np.float32) / 255.0
         x = (x - np.array([0.485, 0.456, 0.406])) / np.array([0.229, 0.224, 0.225])
@@ -201,7 +237,36 @@ class AI:
         e = np.exp(out - out.max())
         probs = e / e.sum()
         top = probs.argsort()[::-1][:topk]
-        return [self.labels[i] for i in top if probs[i] > 0.10]
+        words = []
+        for i in top:
+            if probs[i] < TAG_MIN:
+                continue
+            label = " " + self.labels[i].lower() + " "
+            for word, parts in TAG_WORDS.items():
+                if word not in words and any(" " + p + " " in label for p in parts):
+                    words.append(word)
+        words = words[:3]
+        if any(w in ANIMAL_WORDS for w in words) and self._portrait(bgr):
+            words = [w for w in words if w not in ANIMAL_WORDS]
+        return words or [self.dominant_color_family(bgr)]
+
+    def _portrait(self, bgr):
+        """True when a face fills a good part of the photo.
+
+        The check runs on a small copy: a face that covers 5% of the photo is
+        still easy to find there, and a full-size scan of a 12 megapixel photo
+        costs a second.
+        """
+        h, w = bgr.shape[:2]
+        scale = 800.0 / max(h, w)
+        small = bgr if scale >= 1.0 else cv2.resize(
+            bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+        sh, sw = small.shape[:2]
+        for face in self.detect_faces(small):
+            x, y, fw, fh = face["box"]
+            if fw * fh >= 0.05 * sw * sh:
+                return True
+        return False
 
     # ---------------- dominant color ----------------
 
