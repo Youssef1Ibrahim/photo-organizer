@@ -9,7 +9,8 @@
   face only takes that name when the score is above MATCH_SIM and clearly beats
   the runner-up person (MATCH_MARGIN) - an unsure match stays Unnamed.
 - Image tagging: SqueezeNet 1.1 ONNX (ImageNet, 1000 classes) via cv2.dnn.
-- Dominant color: k-means clustering mapped to a named color family.
+- Dominant color: every pixel of a 96x96 copy votes for one of 12 color
+  families (hue / saturation / brightness); the family with the most votes wins.
 
 All models are local files - no internet needed at demo time.
 """
@@ -28,16 +29,6 @@ CLOSEUP_MIN_SIDE = 200     # smallest copy scanned for a face that fills the fra
 FACE_PAD = 0.45            # padding around a face crop (45% of the face size)
 FACE_SIZE = 112            # aligned face size expected by SFace
 TAG_MIN = 0.05             # a label under this probability is never turned into a tag
-
-_COLOR_FAMILIES = [        # (name, reference RGB)
-    ("red", (200, 40, 40)), ("orange", (230, 130, 30)),
-    ("yellow", (225, 210, 60)), ("green", (60, 160, 70)),
-    ("cyan", (60, 190, 200)), ("blue", (50, 90, 200)),
-    ("purple", (140, 70, 170)), ("pink", (230, 140, 180)),
-    ("brown", (130, 90, 55)), ("white", (235, 235, 235)),
-    ("gray", (128, 128, 128)), ("black", (25, 25, 25)),
-]
-
 
 # Words we are willing to put on a photo, and the ImageNet labels that count as
 # them: a label counts when one of its fragments appears in the label text.
@@ -307,7 +298,6 @@ class AI:
         names = ["red", "orange", "yellow", "green", "cyan", "blue", "purple",
                  "pink", "brown", "white", "gray", "black"]
         share = {k: float(weight[fam == k].sum()) for k in names}
-        total = sum(share.values()) or 1.0
         # a real color wins over gray/white/black unless it is only a small part
         for k in names[:9]:
             share[k] *= 1.6
