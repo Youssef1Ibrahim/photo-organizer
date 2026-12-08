@@ -599,6 +599,7 @@ class App:
                 except OSError:
                     pass
         self.db.delete_photo(row["id"])
+        self._load_embeddings()      # the deleted faces must leave the recognition index
         self.refresh_all()
 
     # ================= unknown faces =================
@@ -763,19 +764,20 @@ class App:
 
     def _rescan_worker(self):
         rows = self.db.photos()
-        for row in rows:
-            for face in self.db.faces_of_photo(row["id"]):
-                for prefix in ("face_", "aligned_"):
-                    try:
-                        os.remove(os.path.join(self.faces_dir,
-                                               "%s%d.png" % (prefix, face["id"])))
-                    except OSError:
-                        pass
-            self.db.clear_faces(row["id"])
         done = 0
         for i, row in enumerate(rows):
             img = cv2.imread(os.path.join(self.library_dir, row["filename"]))
             if img is not None:
+                # Clear this photo's old faces right before it is scanned again,
+                # so an interrupted run leaves the photos not reached yet alone.
+                for face in self.db.faces_of_photo(row["id"]):
+                    for prefix in ("face_", "aligned_"):
+                        try:
+                            os.remove(os.path.join(self.faces_dir,
+                                                   "%s%d.png" % (prefix, face["id"])))
+                        except OSError:
+                            pass
+                self.db.clear_faces(row["id"])
                 self._store_faces(row["id"], img)
                 done += 1
             self.queue.put(("progress", i + 1, len(rows)))
