@@ -172,11 +172,15 @@ class Database:
             args.append(flt["event"])
         if flt.get("q"):
             where.append(
-                "(p.orig_name LIKE ? OR EXISTS (SELECT 1 FROM tags t2 WHERE t2.photo_id=p.id AND t2.tag LIKE ?)"
+                "(p.orig_name LIKE ? ESCAPE '\\'"
+                " OR EXISTS (SELECT 1 FROM tags t2 WHERE t2.photo_id=p.id AND t2.tag LIKE ? ESCAPE '\\')"
                 " OR EXISTS (SELECT 1 FROM faces f2 JOIN persons pe ON pe.id=f2.person_id"
-                " WHERE f2.photo_id=p.id AND pe.name LIKE ?)"
-                " OR " + EFF_PLACE + " LIKE ? OR " + EFF_EVENT + " LIKE ? OR p.color LIKE ?)")
-            like = "%" + flt["q"] + "%"
+                " WHERE f2.photo_id=p.id AND pe.name LIKE ? ESCAPE '\\')"
+                " OR " + EFF_PLACE + " LIKE ? ESCAPE '\\'"
+                " OR " + EFF_EVENT + " LIKE ? ESCAPE '\\' OR p.color LIKE ? ESCAPE '\\')")
+            # % and _ are LIKE wildcards, so they are escaped to stay literal
+            text = flt["q"].replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like = "%" + text + "%"
             args += [like, like, like, like, like, like]
         if where:
             sql += " WHERE " + " AND ".join(where)
