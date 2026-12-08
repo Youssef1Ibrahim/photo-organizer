@@ -168,6 +168,7 @@ class App:
         self.tree.bind("<ButtonPress-1>", self._drag_start, add="+")
         self.tree.bind("<B1-Motion>", self._drag_motion, add="+")
         self.tree.bind("<ButtonRelease-1>", self._drag_release, add="+")
+        self.tree.bind("<Button-3>", self._album_menu, add="+")   # right-click a person
         ttk.Label(side, text="Tip: drag a tag onto a photo. Use 'Select photos' (or Ctrl+click) to pick several photos; right-click to set Place or Event.",
                   style="Muted.TLabel", wraplength=220, justify="left").pack(
             anchor="w", padx=12, pady=(0, 10))
@@ -307,6 +308,80 @@ class App:
             return
         self.header_label.configure(text=title)
         self.refresh_gallery()
+
+    def _album_menu(self, event):
+        """Right-click on a person: rename it or merge it into another one."""
+        iid = self.tree.identify_row(event.y)
+        if not iid or not iid.startswith("person:"):
+            return
+        person_id = int(iid.split(":")[1])
+        name = next((r["name"] for r in self.db.persons_with_counts()
+                     if r["id"] == person_id), "?")
+        self.tree.selection_set(iid)
+        menu = tk.Menu(self.root, tearoff=0, bg=PANEL, fg=FG)
+        menu.add_command(label="Rename...",
+                         command=lambda: self.ask_rename_person(person_id, name))
+        menu.add_command(label="Merge into...",
+                         command=lambda: self.ask_merge_person(person_id, name))
+        menu.tk_popup(event.x_root, event.y_root)
+
+    def ask_rename_person(self, person_id, name):
+        """Small dialog to type a new name for one person."""
+        win = tk.Toplevel(self.root)
+        win.title("Rename person")
+        win.configure(bg=BG)
+        ttk.Label(win, text="New name for %s:" % name).pack(padx=14, pady=(14, 4))
+        var = tk.StringVar(value=name)
+        entry = ttk.Entry(win, textvariable=var, width=24)
+        entry.pack(padx=14, pady=4)
+        entry.focus_set()
+        entry.select_range(0, "end")
+
+        def save(*_):
+            if not self.db.rename_person(person_id, var.get()):
+                messagebox.showwarning(
+                    "Rename", "That name is empty or already used by another person.")
+                return
+            win.destroy()
+            self._show_person(person_id)
+        ttk.Button(win, text="Save", style="Accent.TButton", command=save).pack(
+            padx=14, pady=(8, 14))
+        win.bind("<Return>", save)
+
+    def ask_merge_person(self, person_id, name):
+        """Small dialog to pick the person whose album takes these faces."""
+        others = [r for r in self.db.persons_with_counts() if r["id"] != person_id]
+        if not others:
+            messagebox.showinfo("Merge", "There is no other person to merge into.")
+            return
+        win = tk.Toplevel(self.root)
+        win.title("Merge person")
+        win.configure(bg=BG)
+        ttk.Label(win, text="Merge %s into:" % name).pack(padx=14, pady=(14, 4))
+        labels = ["%s (%d)" % (r["name"], r["c"]) for r in others]
+        var = tk.StringVar(value=labels[0])
+        ttk.Combobox(win, textvariable=var, values=labels,
+                     state="readonly", width=26).pack(padx=14, pady=4)
+
+        def save(*_):
+            keep = others[labels.index(var.get())]
+            if not messagebox.askyesno(
+                    "Merge", "Move every face of %s to %s and delete %s?"
+                    % (name, keep["name"], name)):
+                return
+            self.db.merge_persons(keep["id"], person_id)
+            win.destroy()
+            self._show_person(keep["id"])
+        ttk.Button(win, text="Merge", style="Accent.TButton", command=save).pack(
+            padx=14, pady=(8, 14))
+
+    def _show_person(self, person_id):
+        """Show one person's album after a rename or a merge."""
+        row = next((r for r in self.db.persons_with_counts()
+                    if r["id"] == person_id), None)
+        self.filter, self.view = {"person_id": person_id}, "photos"
+        self.header_label.configure(text=row["name"] if row else "?")
+        self.refresh_all()
 
     def clear_filter(self):
         self.search_var.set("")
