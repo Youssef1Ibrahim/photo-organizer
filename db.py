@@ -174,9 +174,10 @@ class Database:
             where.append(
                 "(p.orig_name LIKE ? OR EXISTS (SELECT 1 FROM tags t2 WHERE t2.photo_id=p.id AND t2.tag LIKE ?)"
                 " OR EXISTS (SELECT 1 FROM faces f2 JOIN persons pe ON pe.id=f2.person_id"
-                " WHERE f2.photo_id=p.id AND pe.name LIKE ?))")
+                " WHERE f2.photo_id=p.id AND pe.name LIKE ?)"
+                " OR " + EFF_PLACE + " LIKE ? OR " + EFF_EVENT + " LIKE ? OR p.color LIKE ?)")
             like = "%" + flt["q"] + "%"
-            args += [like, like, like]
+            args += [like, like, like, like, like, like]
         if where:
             sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY p.taken_at DESC, p.id DESC"
@@ -214,13 +215,38 @@ class Database:
 
     def get_or_create_person(self, name):
         name = name.strip()
-        row = self.conn.execute("SELECT id FROM persons WHERE name=?", (name,)).fetchone()
+        # NOCASE: "obama" and "Obama" are the same person
+        row = self.conn.execute(
+            "SELECT id FROM persons WHERE name=? COLLATE NOCASE", (name,)).fetchone()
         if row:
             return row[0]
         cur = self.conn.execute("INSERT INTO persons (name) VALUES (?)", (name,))
         self.conn.commit()
         self.regroup_events()
         return cur.lastrowid
+
+    def rename_person(self, person_id, name):
+        """Rename a person. False when the name is empty or already used."""
+        name = (name or "").strip()
+        if not name:
+            return False
+        row = self.conn.execute(
+            "SELECT id FROM persons WHERE name=? COLLATE NOCASE AND id!=?",
+            (name, person_id)).fetchone()
+        if row:
+            return False
+        self.conn.execute("UPDATE persons SET name=? WHERE id=?", (name, person_id))
+        self.conn.commit()
+        return True
+
+    def merge_persons(self, keep_id, drop_id):
+        """Move every face of drop_id to keep_id, then delete the empty person."""
+        if keep_id == drop_id:
+            return
+        self.conn.execute("UPDATE faces SET person_id=? WHERE person_id=?",
+                          (keep_id, drop_id))
+        self.conn.execute("DELETE FROM persons WHERE id=?", (drop_id,))
+        self.conn.commit()
 
     def persons_with_counts(self):
         return self.conn.execute(
